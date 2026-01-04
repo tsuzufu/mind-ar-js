@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>three-wrapper</title>
+  <style>
+    body { margin: 0; }
+    #container { width: 100vw; height: 100vh; position: relative; overflow: hidden; }
+    #hud {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      padding: 8px;
+      background: rgba(0, 0, 0, 0.6);
+      color: #fff;
+      font: 12px/1.4 monospace;
+      z-index: 10;
+      white-space: pre;
+    }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <div id="hud">HUD</div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three'
+    import { ARImagePoseStream } from '../../src/my-ar/core.js';
+    import { applyPoseToObject3D, createJitterState } from '../../src/my-ar/three-adapter.js';
+
+    const container = document.querySelector('#container');
+    const hud = document.querySelector('#hud');
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.domElement.style.position = 'absolute';
+    renderer.domElement.style.left = '0';
+    renderer.domElement.style.top = '0';
+    renderer.domElement.style.zIndex = '0';
+    container.appendChild(renderer.domElement);
+
+    const anchor = new THREE.Group();
+    anchor.matrixAutoUpdate = false;
+    scene.add(anchor);
+
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 0.55),
+      new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.5 })
+    );
+    anchor.add(plane);
+
+    let postMatrix = null;
+    const applyPostMatrix = (m16) => {
+      if (!postMatrix) return m16;
+      const m = new THREE.Matrix4().fromArray(m16);
+      m.multiply(postMatrix);
+      return m.toArray();
+    };
+
+    const stream = new ARImagePoseStream({
+      container,
+      imageTargetSrc: '../image-tracking/assets/card-example/card.mind',
+      maxTrack: 1,
+      holdOnLostMs: 250,
+      warmupFrames: 3,
+      camera: { facingMode: 'environment' },
+    });
+
+    const jitter = createJitterState();
+
+    stream.on('ready', () => {
+      const proj = stream.getProjectionMatrix();
+      const fov = 2 * Math.atan(1 / proj[5]) * 180 / Math.PI;
+      const near = proj[14] / (proj[10] - 1.0);
+      const far  = proj[14] / (proj[10] + 1.0);
+      camera.fov = fov;
+      camera.near = near;
+      camera.far = far;
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+
+      const dims = stream.getTargetDimensions();
+      const [w, h] = dims[0];
+      const position = new THREE.Vector3();
+      const quaternion = new THREE.Quaternion();
+      const scale = new THREE.Vector3();
+      position.x = w / 2;
+      position.y = w / 2 + (h - w) / 2;
+      scale.set(w, w, w);
+      postMatrix = new THREE.Matrix4().compose(position, quaternion, scale);
+
+      hud.textContent = 'ready (waiting for pose...)';
+    });
+
+    stream.on('pose', (e) => {
+      if (e.targetIndex !== 0) return;
+
+      const e2 = {
+        ...e,
+        stabilized: e.stabilized ? applyPostMatrix(e.stabilized) : null,
+      };
+
+      const { dPos, dAngDeg } = applyPoseToObject3D(anchor, e2, jitter);
+
+      hud.textContent =
+        `status: ${e.status}\n` +
+        `found: ${e.diagnostics.foundCount}  lost: ${e.diagnostics.lostCount}\n` +
+        `lostStreak: ${e.diagnostics.lostStreak}\n` +
+        `ageMs: ${Number.isFinite(e.diagnostics.ageMs) ? e.diagnostics.ageMs.toFixed(1) : 'inf'}\n` +
+        `dPos: ${dPos.toFixed(4)}\n` +
+        `dAng: ${dAngDeg.toFixed(3)} deg\n`;
+    });
+
+    stream.on('error', (err) => {
+      hud.textContent = `ERROR: ${String(err?.message ?? err)}`;
+    });
+
+    await stream.start();
+
+    
+    function animate() {
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+    });
+  </script>
+</body>
+</html>
